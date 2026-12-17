@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -34,10 +34,20 @@ jobs:
           mkdir site
           unzip -o website.zip -d site
 
+      - name: Validate calendar configuration
+        env:
+          BOOKING_ICAL_URL: ${{ secrets.BOOKING_ICAL_URL }}
+          AIRBNB_ICAL_URL: ${{ secrets.AIRBNB_ICAL_URL }}
+        run: |
+          if [ -z "$BOOKING_ICAL_URL" ] || [ -z "$AIRBNB_ICAL_URL" ]; then
+            echo "::error::Missing BOOKING_ICAL_URL or AIRBNB_ICAL_URL repository secret."
+            exit 1
+          fi
+
       - name: Refresh Booking and Airbnb availability
         env:
-          BOOKING_ICAL_URL: "https://ical.booking.com/v1/export?t=7d329d6a-3b19-4f12-aead-30de1936902f"
-          AIRBNB_ICAL_URL: "https://www.airbnb.com/calendar/ical/1459695479210761422.ics?t=8b0f0e57d5cc465aaeb4612c86071e1f&locale=hr"
+          BOOKING_ICAL_URL: ${{ secrets.BOOKING_ICAL_URL }}
+          AIRBNB_ICAL_URL: ${{ secrets.AIRBNB_ICAL_URL }}
         run: python3 site/scripts/sync_calendar.py site/busy-dates.json
 
       - name: Setup Pages
@@ -48,5 +58,26 @@ jobs:
         with:
           path: site
 
-      - name: Deploy to GitHub Pages
+      - name: Wait for artifact indexing
+        run: sleep 15
+
+      - name: Deploy to GitHub Pages - first attempt
+        id: deploy_first
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      - name: Wait before deployment retry
+        if: ${{ steps.deploy_first.outcome == 'failure' }}
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages - second attempt
+        id: deploy_second
+        if: ${{ steps.deploy_first.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Fail if both attempts fail
+        if: ${{ steps.deploy_first.outcome == 'failure' && steps.deploy_second.outcome == 'failure' }}
+        run: |
+          echo "::error::GitHub Pages deployment failed twice; inspect deployment logs."
+          exit 1
